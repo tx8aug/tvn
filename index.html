@@ -1,0 +1,99 @@
+# TVN: tai ban moi nhat roi mo. Cach dung, dan vao PowerShell:
+#   irm https://tx8aug.github.io/tvn | iex
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    $name = 'ThucTool.exe'
+    # 2 nguon cung 1 file: trang GitHub Pages, loi thi lay thang tu kho GitHub
+    $urls = @("https://tx8aug.github.io/tvn/$name", "https://raw.githubusercontent.com/tx8aug/tvn/main/$name")
+
+    function Say($text, $color) { Write-Host "  $text" -ForegroundColor $color }
+
+    # File exe tai ve phai du: dau MZ / PE, 64-bit, khong bi cut o cuoi
+    function Test-Exe($path) {
+        if (-not (Test-Path -LiteralPath $path)) { return $false }
+        $fs = $null
+        try {
+            $fs = [IO.File]::OpenRead($path)
+            $b = New-Object byte[] 4096
+            if ($fs.Read($b, 0, 4096) -lt 4096) { return $false }
+            if ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) { return $false }
+            $pe = [BitConverter]::ToInt32($b, 60)
+            if ($pe -lt 64 -or $pe -gt 2048) { return $false }
+            if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { return $false }
+            if ([BitConverter]::ToUInt16($b, $pe + 4) -ne 0x8664) { return $false }
+            $count = [BitConverter]::ToUInt16($b, $pe + 6)
+            $sec = $pe + 24 + [BitConverter]::ToUInt16($b, $pe + 20)
+            if ($count -lt 1 -or $sec + 40 * $count -gt 4096) { return $false }
+            for ($i = 0; $i -lt $count; $i++) {
+                $o = $sec + 40 * $i
+                $end = [int64][BitConverter]::ToUInt32($b, $o + 16) + [BitConverter]::ToUInt32($b, $o + 20)
+                if ($end -gt $fs.Length) { return $false }
+            }
+            return $true
+        }
+        catch { return $false }
+        finally { if ($fs) { $fs.Dispose() } }
+    }
+
+    function Get-Exe($url, $out) {
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        if (Test-Path -LiteralPath $curl) {
+            & $curl -fL '-#' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 -o $out $url
+            if ($LASTEXITCODE -eq 0 -and (Test-Exe $out)) { return $true }
+        }
+        # May khong co curl hoac curl loi: tai bang PowerShell
+        try { Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing } catch { return $false }
+        return (Test-Exe $out)
+    }
+
+    Write-Host ''
+    Say 'TVN' Cyan
+    if (-not [Environment]::Is64BitOperatingSystem) { Say 'TVN can Windows 64-bit.' Red; return }
+    if (Get-Process -Name 'ThucTool' -ErrorAction SilentlyContinue) { Say 'TVN dang mo san tren may nay.' Yellow; return }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+
+    # Uu tien o D: (cai lai Win van con), khong co hoac khong ghi duoc thi Desktop
+    $dirs = @()
+    try {
+        $d = New-Object IO.DriveInfo 'D'
+        if ($d.DriveType -eq 'Fixed' -and $d.IsReady -and $d.AvailableFreeSpace -gt 100MB) { $dirs += 'D:\' }
+    } catch { }
+    $dirs += [Environment]::GetFolderPath('Desktop')
+    $dirs += $env:TEMP
+    $dir = $null
+    foreach ($x in $dirs) {
+        if (-not $x) { continue }
+        $t = Join-Path $x 'TVN_thu.tmp'
+        try { [IO.File]::WriteAllText($t, 'x'); [IO.File]::Delete($t); $dir = $x; break } catch { }
+    }
+    if (-not $dir) { Say 'Khong co cho nao ghi duoc file.' Red; return }
+
+    $exe = Join-Path $dir $name
+    $tmp = "$exe.tai"
+    Say "Dang tai ve $exe" Gray
+    $ok = $false
+    foreach ($u in $urls) {
+        if (Get-Exe $u $tmp) { $ok = $true; break }
+        Say 'Nguon nay loi, thu nguon khac.' Yellow
+    }
+    if (-not $ok) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Say 'Khong tai duoc TVN. Kiem tra mang, hoac phan mem diet virus dang chan.' Red
+        return
+    }
+    try { Move-Item -LiteralPath $tmp -Destination $exe -Force }
+    catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Say "Khong thay duoc file cu: $exe" Red
+        return
+    }
+    try { Start-Process -FilePath $exe }
+    catch {
+        if (Test-Path -LiteralPath $exe) { Say "Chua mo duoc. File da nam o $exe, mo tay giup." Yellow }
+        else { Say 'File vua tai bi xoa mat, phan mem diet virus dang chan.' Red }
+        return
+    }
+    Say 'Xong, dang mo TVN.' Green
+}
